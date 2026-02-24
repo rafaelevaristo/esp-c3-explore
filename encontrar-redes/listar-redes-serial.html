@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="pt">
+<head>
+    <meta charset="UTF-8">
+    <title>WiFi Analyzer Pro - ESP32-C3</title>
+    <style>
+        body { font-family: 'Segoe UI', system-ui, sans-serif; background: #121212; color: #eee; text-align: center; padding: 20px; }
+        .container { max-width: 750px; margin: auto; background: #1e1e1e; padding: 25px; border-radius: 20px; box-shadow: 0 10px 30px rgba(0,0,0,0.5); }
+        h1 { color: #00d4ff; margin-bottom: 5px; }
+        #status { margin-bottom: 20px; font-size: 0.85em; color: #777; }
+        .controls { display: flex; justify-content: center; gap: 10px; margin-bottom: 20px; flex-wrap: wrap; }
+        button { border: none; padding: 12px 25px; font-size: 14px; font-weight: bold; border-radius: 50px; cursor: pointer; transition: 0.3s; }
+        #connect { background: #00d4ff; color: #111; }
+        #disconnect { background: #f44336; color: white; display: none; }
+        #sortBtn { background: #444; color: #fff; }
+        button:hover { opacity: 0.8; transform: scale(1.05); }
+        button:disabled { background: #222; color: #555; cursor: not-allowed; transform: none; }
+        #wifi-list { text-align: left; list-style: none; padding: 0; margin-top: 20px; display: flex; flex-direction: column; }
+        .network-card { background: #2a2a2a; margin-bottom: 12px; padding: 15px; border-radius: 12px; display: flex; flex-direction: column; gap: 8px; border-left: 5px solid #555; transition: all 0.5s ease; }
+        .network-info { display: flex; justify-content: space-between; font-weight: bold; align-items: center; }
+        .signal-bar-bg { background: #444; height: 8px; border-radius: 4px; overflow: hidden; width: 100%; }
+        .signal-bar-fill { height: 100%; transition: width 0.6s ease, background-color 0.6s ease; }
+        .ssid { color: #fff; font-size: 1.05em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 70%; }
+        .dbm { color: #00d4ff; font-size: 0.9em; font-family: monospace; }
+        .details { font-size: 0.75em; color: #888; display: flex; gap: 10px; }
+        .badge { color: #00d4ff; font-weight: bold; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <h1>WiFi Analyzer Pro</h1>
+    <div id="status">ESP32-C3 Super Mini: Desconectado</div>
+    
+    <div class="controls">
+        <button id="connect">LIGAR VIA USB</button>
+        <button id="disconnect">DESLIGAR</button>
+        <button id="sortBtn" disabled>ORDENAR: SINAL</button>
+    </div>
+
+    <div id="wifi-list"></div>
+</div>
+
+<script>
+    let port = null;
+    let reader = null;
+    let keepReading = false;
+    let isAutoSort = false;
+
+    const connectBtn = document.getElementById('connect');
+    const disconnectBtn = document.getElementById('disconnect');
+    const sortBtn = document.getElementById('sortBtn');
+    const statusDiv = document.getElementById('status');
+    const wifiList = document.getElementById('wifi-list');
+
+    sortBtn.addEventListener('click', () => {
+        isAutoSort = !isAutoSort;
+        sortBtn.innerText = isAutoSort ? "ORDENAÇÃO: AUTO" : "ORDENAR: SINAL";
+        sortBtn.style.background = isAutoSort ? "#4CAF50" : "#444";
+        if(isAutoSort) sortNetworks();
+    });
+
+    connectBtn.addEventListener('click', async () => {
+        try {
+            port = await navigator.serial.requestPort();
+            await port.open({ baudRate: 115200 });
+            
+            statusDiv.innerText = "Conectado. A ler dados...";
+            connectBtn.style.display = 'none';
+            disconnectBtn.style.display = 'inline-block';
+            sortBtn.disabled = false;
+            keepReading = true;
+
+            readLoop();
+        } catch (err) {
+            statusDiv.innerText = "Erro ao ligar: " + err.message;
+        }
+    });
+
+    disconnectBtn.addEventListener('click', async () => {
+        keepReading = false;
+        if (reader) {
+            await reader.cancel();
+        }
+    });
+
+    async function readLoop() {
+        const decoder = new TextDecoderStream();
+        const readableStreamClosed = port.readable.pipeTo(decoder.writable);
+        reader = decoder.readable.getReader(); // CORREÇÃO: getReader no lado readable do decoder
+
+        let lineBuffer = "";
+        try {
+            while (keepReading) {
+                const { value, done } = await reader.read();
+                if (done) break;
+                
+                lineBuffer += value;
+                const lines = lineBuffer.split('\n');
+                lineBuffer = lines.pop();
+                lines.forEach(line => processLine(line.trim()));
+            }
+        } catch (err) {
+            console.error("Erro na leitura:", err);
+        } finally {
+            reader.releaseLock();
+            await readableStreamClosed.catch(() => {}); 
+            await port.close();
+            port = null;
+            reader = null;
+            resetUI();
+        }
+    }
+
+    function resetUI() {
+        statusDiv.innerText = "ESP32-C3 Super Mini: Desconectado";
+        connectBtn.style.display = 'inline-block';
+        disconnectBtn.style.display = 'none';
+        sortBtn.disabled = true;
+        wifiList.innerHTML = "";
+    }
+
+    function processLine(line) {
+        if (line.includes("A iniciar varrimento")) {
+            if (isAutoSort) sortNetworks();
+            return;
+        }
+
+        const match = line.match(/^\d+:\s(.+)\s\[(.+)\]\s\((-\d+)\sdBm\)\sCh:(\d+)\s\[(.+)\]/);
+        if (match) {
+            const [ , ssid, mac, rssi, channel, security] = match;
+            let quality = Math.min(Math.max(2 * (parseInt(rssi) + 100), 0), 100);
+            let color = quality > 75 ? "#4CAF50" : (quality > 40 ? "#ffeb3b" : "#f44336");
+
+            const cardId = `wifi-${mac.replace(/:/g, '')}`;
+            let card = document.getElementById(cardId);
+
+            if (card) {
+                card.dataset.rssi = rssi;
+                card.style.borderLeftColor = color;
+                card.querySelector('.dbm').innerText = `${rssi} dBm`;
+                card.querySelector('.ch-val').innerText = channel;
+                const fill = card.querySelector('.signal-bar-fill');
+                fill.style.width = `${quality}%`;
+                fill.style.backgroundColor = color;
+            } else {
+                const newCard = document.createElement('div');
+                newCard.id = cardId;
+                newCard.className = 'network-card';
+                newCard.dataset.rssi = rssi;
+                newCard.style.borderLeftColor = color;
+                newCard.innerHTML = `<div class="network-info"><span class="ssid">${ssid}</span><span class="dbm">${rssi} dBm</span></div><div class="details"><span>MAC: ${mac}</span><span>Canal: <span class="ch-val badge">${channel}</span></span><span>${security}</span></div><div class="signal-bar-bg"><div class="signal-bar-fill" style="width: ${quality}%; background: ${color}"></div></div>`;
+                wifiList.appendChild(newCard);
+            }
+        }
+    }
+
+    function sortNetworks() {
+        const cards = Array.from(wifiList.querySelectorAll('.network-card'));
+        cards.sort((a, b) => parseInt(b.dataset.rssi) - parseInt(a.dataset.rssi));
+        cards.forEach(card => wifiList.appendChild(card));
+    }
+</script>
+</body>
+</html>

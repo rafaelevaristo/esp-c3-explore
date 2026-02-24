@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="pt">
+<head>
+    <meta charset="UTF-8">
+    <title>BLE Analyzer Pro - ESP32-C3</title>
+    <style>
+        body { font-family: 'Consolas', monospace; background: #020617; color: #94a3b8; text-align: center; padding: 20px; }
+        .container { max-width: 900px; margin: auto; background: #0f172a; padding: 25px; border-radius: 12px; border: 1px solid #1e293b; }
+        h1 { color: #38bdf8; font-size: 1.5em; text-transform: uppercase; letter-spacing: 2px; }
+        .controls { margin: 20px 0; display: flex; justify-content: center; gap: 10px; }
+        button { background: #1e293b; color: #38bdf8; border: 1px solid #38bdf8; padding: 10px 20px; cursor: pointer; border-radius: 4px; font-family: inherit; }
+        button:hover { background: #38bdf8; color: #020617; }
+        
+        #device-list { display: grid; grid-template-columns: 1fr; gap: 10px; margin-top: 20px; text-align: left; }
+        .device-card { background: #111827; border: 1px solid #1e293b; padding: 15px; border-left: 4px solid #334155; position: relative; }
+        .top-row { display: flex; justify-content: space-between; align-items: center; }
+        .name { color: #f8fafc; font-weight: bold; font-size: 1.1em; }
+        .mac { color: #64748b; font-size: 0.85em; }
+        .tech-data { margin-top: 10px; font-size: 0.8em; display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
+        .label { color: #38bdf8; }
+        .hex-data { grid-column: span 2; background: #000; padding: 5px; color: #10b981; border-radius: 3px; word-break: break-all; margin-top: 5px; }
+        .rssi-tag { position: absolute; top: 15px; right: 15px; color: #38bdf8; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <h1>BLE Advanced Scanner</h1>
+    <div id="status">Status: Disconnected</div>
+    <div class="controls">
+        <button id="connect">CONNECT DEVICE</button>
+        <button id="disconnect" style="display:none">STOP</button>
+        <button onclick="document.getElementById('device-list').innerHTML=''">CLEAR</button>
+    </div>
+    <div id="device-list"></div>
+</div>
+
+<script>
+    let port, reader, keepReading = false;
+
+    document.getElementById('connect').addEventListener('click', async () => {
+        try {
+            port = await navigator.serial.requestPort();
+            await port.open({ baudRate: 115200 });
+            document.getElementById('connect').style.display = 'none';
+            document.getElementById('disconnect').style.display = 'inline-block';
+            keepReading = true;
+            readLoop();
+        } catch (e) { alert(e); }
+    });
+
+    document.getElementById('disconnect').addEventListener('click', async () => {
+        keepReading = false;
+        if (reader) await reader.cancel();
+        location.reload(); // Forma mais simples de resetar a porta e UI
+    });
+
+    async function readLoop() {
+        const decoder = new TextDecoderStream();
+        port.readable.pipeTo(decoder.writable);
+        reader = decoder.readable.getReader();
+        let buffer = "";
+        while (keepReading) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buffer += value;
+            const lines = buffer.split('\n');
+            buffer = lines.pop();
+            lines.forEach(processLine);
+        }
+    }
+
+    // Dicionário de Fabricantes Comuns (Bluetooth SIG)
+const companyIds = {
+    "004C": "Apple, Inc. 🍎",
+    "0006": "Microsoft 💻",
+    "00E0": "Google 🔍",
+    "0008": "Motorola 📱",
+    "000D": "Texas Instruments 🔌",
+    "0047": "Sony 🎧",
+    "0059": "Nordic Semiconductor 📡",
+    "0075": "Samsung 📱",
+    "0087": "Garmin ⌚",
+    "00D2": "Dialog Semiconductor 💎",
+    "0157": "Anker (Xiaomi/Huami) 🔋",
+    "038F": "Insta360 📷",
+    "05AC": "Amazon 📦",
+    "02D0": "Govee/Shenzhen 💡"
+};
+
+function processLine(line) {
+    const match = line.match(/^BLE:\s(.*)\s\[(.*)\]\sRSSI:\s(-\d+)\sTX:\s(.*)\sDATA:\s(.*)/);
+    
+    if (match) {
+        let [ , name, mac, rssi, tx, data] = match;
+        const cardId = `ble-${mac.replace(/:/g, '')}`;
+        let card = document.getElementById(cardId);
+        
+        // Tentar identificar o fabricante pelos primeiros 4 caracteres do DATA
+        // Nota: O ESP envia em Little Endian muitas vezes, mas vamos simplificar
+        let manufacturer = "Desconhecido";
+        if (data !== "None" && data.length >= 4) {
+            // Pegamos nos primeiros 2 bytes (4 chars)
+            // Invertemos para Big Endian se necessário, mas aqui testamos o match direto
+            let id = data.substring(0, 4).toUpperCase();
+            
+            // A Apple costuma enviar 4C00 (Little Endian de 004C)
+            if (id === "4C00") manufacturer = companyIds["004C"];
+            else if (id === "0600") manufacturer = companyIds["0006"];
+            else if (id === "E000") manufacturer = companyIds["00E0"];
+            else if (companyIds[id]) manufacturer = companyIds[id];
+        }
+
+        const content = `
+            <div class="top-row">
+                <span class="name">${name || 'Beacon / Tag'}</span>
+                <span class="mac">${mac}</span>
+            </div>
+            <div class="tech-data">
+                <div><span class="label">Fabricante:</span> <b style="color:#fff">${manufacturer}</b></div>
+                <div><span class="label">Sinal:</span> ${rssi} dBm</div>
+                <div><span class="label">TX:</span> ${tx} dBm</div>
+                <div><span class="label">Canal:</span> BLE Adv</div>
+                <div class="hex-data">
+                    <span class="label">Payload:</span><br>
+                    <small>${data}</small>
+                </div>
+            </div>
+        `;
+
+        if (card) {
+            card.innerHTML = content;
+        } else {
+            card = document.createElement('div');
+            card.id = cardId;
+            card.className = 'device-card';
+            card.innerHTML = content;
+            document.getElementById('device-list').appendChild(card);
+        }
+    }
+}
+</script>
+</body>
+</html>

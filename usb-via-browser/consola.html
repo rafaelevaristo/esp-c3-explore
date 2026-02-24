@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Controlo LED ESP32-C3</title>
+    <style>
+        body { font-family: sans-serif; text-align: center; padding-top: 50px; }
+        button { padding: 20px 40px; font-size: 18px; cursor: pointer; margin: 10px; }
+        #on { background-color: #4CAF50; color: white; }
+        #off { background-color: #f44336; color: white; }
+        #connect { background-color: #008CBA; color: white; }
+    </style>
+</head>
+<body>
+    <h1>Controlo de LED via Web Serial</h1>
+    <button id="connect">1. Ligar ao ESP32</button><br><br>
+    <button id="on" disabled>LIGAR LED</button>
+    <button id="off" disabled>DESLIGAR LED</button>
+
+    <script>
+        let port;
+        let writer;
+
+        const connectBtn = document.getElementById('connect');
+        const onBtn = document.getElementById('on');
+        const offBtn = document.getElementById('off');
+
+        connectBtn.addEventListener('click', async () => {
+            try {
+                // Pede ao utilizador para selecionar a porta COM do ESP32
+                port = await navigator.serial.requestPort();
+                await port.open({ baudRate: 115200 });
+                
+                writer = port.writable.getWriter();
+                
+                connectBtn.innerText = "Conectado!";
+                onBtn.disabled = false;
+                offBtn.disabled = false;
+            } catch (err) {
+                console.error("Erro ao conectar:", err);
+            }
+        });
+
+        async function sendCommand(char) {
+            const data = new TextEncoder().encode(char);
+            await writer.write(data);
+        }
+
+        onBtn.addEventListener('click', () => sendCommand('1'));
+        offBtn.addEventListener('click', () => sendCommand('0'));
+    </script>
+</body>
+</html>
